@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type CtrUser } from '../api';
+import { clearUnsaved, markUnsaved, registerSaveHandler } from '../unsaved';
 import { IS_STANDARD } from '../edition';
 import { MaterialCurvePlot } from '../components/MaterialCurvePlot';
 import {
@@ -220,6 +221,7 @@ export function MaterialsSearchPage({ user }: Props) {
     setRecord(null);
     setEditDraft(null);
     setEditIssues([]);
+    clearUnsaved();
     setError('');
     setReadBusy(true);
     const stale = () => seq !== reqSeq.current;
@@ -392,6 +394,7 @@ export function MaterialsSearchPage({ user }: Props) {
 
   /** 编辑流体单元格：同步字符串矩阵与草稿中的数值（非法输入记为 NaN，保存时校验拦截） */
   const patchFluidCell = (row: number, col: number, raw: string) => {
+    markUnsaved();
     setEditFluidCells((prev) => prev.map((r, i) => (i === row ? r.map((c, j) => (j === col ? raw : c)) : r)));
     setEditDraft((prev) => {
       if (!prev) return prev;
@@ -404,6 +407,7 @@ export function MaterialsSearchPage({ user }: Props) {
   };
 
   const addFluidRow = () => {
+    markUnsaved();
     setEditFluidCells((prev) => [...prev, ['', '', '', '', '']]);
     setEditDraft((prev) =>
       prev
@@ -419,6 +423,7 @@ export function MaterialsSearchPage({ user }: Props) {
   };
 
   const removeFluidRow = (row: number) => {
+    markUnsaved();
     setEditFluidCells((prev) => prev.filter((_, i) => i !== row));
     setEditDraft((prev) =>
       prev ? { ...prev, fluidPoints: (prev.fluidPoints || []).filter((_, i) => i !== row) } : prev,
@@ -426,15 +431,18 @@ export function MaterialsSearchPage({ user }: Props) {
   };
 
   const clearFluidRows = () => {
+    markUnsaved();
     setEditFluidCells([]);
     setEditDraft((prev) => (prev ? { ...prev, fluidPoints: null } : prev));
   };
 
   const patchEdit = (key: keyof MaterialDraft, value: string) => {
+    markUnsaved();
     setEditDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
   const patchEditCurve = (key: MaterialCurveKey, curve: MaterialCurve | null) => {
+    markUnsaved();
     setEditDraft((prev) => (prev ? { ...prev, [key]: curve } : prev));
   };
 
@@ -463,13 +471,14 @@ export function MaterialsSearchPage({ user }: Props) {
   };
 
   /** 保存修改：校验 → 重算文件名 → 覆写 Parquet（改名时删除旧文件） */
-  const saveEdit = async () => {
-    if (!editDraft || !record || !selected) return;
+  const saveEdit = async (): Promise<boolean> => {
+    if (!editDraft) return true;
+    if (!record || !selected) return false;
     const v = validateMaterialDraft(editDraft);
     if (v.errors.length) {
       setEditIssues(v.errors.map((i) => `${i.field}：${i.message}`));
       showToast('存在校验错误，请先修正');
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -489,7 +498,7 @@ export function MaterialsSearchPage({ user }: Props) {
       const res = await api.material.write({ record: next, fileName: newName, overwrite: true });
       if (!res.ok) {
         setError(`保存失败：${res.message || '未知错误'}`);
-        return;
+        return false;
       }
       const oldPath = selected.fullPath;
       if (res.filePath && res.filePath !== oldPath) {
@@ -501,14 +510,33 @@ export function MaterialsSearchPage({ user }: Props) {
       setPendingPath(res.filePath || oldPath);
       setEditDraft(null);
       setEditIssues([]);
+      clearUnsaved();
       showToast(`已保存修改（第 ${next.revision} 版）`);
       await refresh();
+      return true;
     } catch (e) {
       setError(`保存失败：${e instanceof Error ? e.message : String(e)}`);
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  // 编辑期间把保存动作注册给退出守卫；字段变化时刷新闭包，保证保存的是最新草稿
+  useEffect(() => {
+    if (!editDraft) return;
+    registerSaveHandler(saveEdit);
+    return () => registerSaveHandler(null);
+  }, [editDraft]);
+
+  // 离开页面时注销保存回调并清除未保存标记，避免退出确认误判
+  useEffect(
+    () => () => {
+      registerSaveHandler(null);
+      clearUnsaved();
+    },
+    [],
+  );
 
   /** 批量整理已导入材料的文件名：超弹性材料补入硬度段 */
   const normalizeFileNames = async () => {
@@ -1070,6 +1098,7 @@ export function MaterialsSearchPage({ user }: Props) {
                       onClick={() => {
                         setEditDraft(null);
                         setEditIssues([]);
+                        clearUnsaved();
                       }}
                       disabled={saving}
                     >

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type CtrUser } from '../api';
+import { clearUnsaved, markUnsaved, registerSaveHandler } from '../unsaved';
 import { PdfViewer } from '../components/PdfViewer';
 import { usePaneResize } from '../components/usePaneResize';
 import { IS_STANDARD } from '../edition';
@@ -92,8 +93,9 @@ export function TheorySearchPage({ onOpenImport }: Props) {
     });
   };
 
-  const saveEdit = async () => {
-    if (!editing || !selected) return;
+  const saveEdit = async (): Promise<boolean> => {
+    if (!editing) return true;
+    if (!selected) return false;
     setSaving(true);
     setError('');
     try {
@@ -107,16 +109,35 @@ export function TheorySearchPage({ onOpenImport }: Props) {
       if (res.ok) {
         await refresh();
         setEditing(null);
+        clearUnsaved();
         showToast('已更新');
-      } else {
-        setError(res.message || '更新失败');
+        return true;
       }
+      setError(res.message || '更新失败');
+      return false;
     } catch (e) {
       setError(`更新失败：${e instanceof Error ? e.message : String(e)}`);
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  // 编辑期间把保存动作注册给退出守卫；字段变化时刷新闭包，保证保存的是最新草稿
+  useEffect(() => {
+    if (!editing) return;
+    registerSaveHandler(saveEdit);
+    return () => registerSaveHandler(null);
+  }, [editing]);
+
+  // 离开页面时注销保存回调并清除未保存标记，避免退出确认误判
+  useEffect(
+    () => () => {
+      registerSaveHandler(null);
+      clearUnsaved();
+    },
+    [],
+  );
 
   const remove = async () => {
     if (!selected) return;
@@ -131,6 +152,7 @@ export function TheorySearchPage({ onOpenImport }: Props) {
       if (res.ok) {
         setSelectedId(null);
         setEditing(null);
+        clearUnsaved();
         await refresh();
         showToast('已删除');
       } else {
@@ -338,7 +360,10 @@ export function TheorySearchPage({ onOpenImport }: Props) {
                   </span>
                   <input
                     value={editing.title}
-                    onChange={(e) => setEditing((prev) => (prev ? { ...prev, title: e.target.value } : prev))}
+                    onChange={(e) => {
+                      markUnsaved();
+                      setEditing((prev) => (prev ? { ...prev, title: e.target.value } : prev));
+                    }}
                   />
                 </label>
                 <label className="field">
@@ -348,7 +373,10 @@ export function TheorySearchPage({ onOpenImport }: Props) {
                   </span>
                   <input
                     value={editing.author}
-                    onChange={(e) => setEditing((prev) => (prev ? { ...prev, author: e.target.value } : prev))}
+                    onChange={(e) => {
+                      markUnsaved();
+                      setEditing((prev) => (prev ? { ...prev, author: e.target.value } : prev));
+                    }}
                   />
                 </label>
                 <label className="field">
@@ -359,7 +387,10 @@ export function TheorySearchPage({ onOpenImport }: Props) {
                   <input
                     type="date"
                     value={editing.publishedAt}
-                    onChange={(e) => setEditing((prev) => (prev ? { ...prev, publishedAt: e.target.value } : prev))}
+                    onChange={(e) => {
+                      markUnsaved();
+                      setEditing((prev) => (prev ? { ...prev, publishedAt: e.target.value } : prev));
+                    }}
                   />
                 </label>
                 <label className="field">
@@ -369,7 +400,10 @@ export function TheorySearchPage({ onOpenImport }: Props) {
                   </span>
                   <select
                     value={editing.category}
-                    onChange={(e) => setEditing((prev) => (prev ? { ...prev, category: e.target.value } : prev))}
+                    onChange={(e) => {
+                      markUnsaved();
+                      setEditing((prev) => (prev ? { ...prev, category: e.target.value } : prev));
+                    }}
                   >
                     <option value="">未分类</option>
                     {THEORY_CATEGORIES.map((c) => (
@@ -389,7 +423,14 @@ export function TheorySearchPage({ onOpenImport }: Props) {
                 <button className="btn-primary sm" onClick={saveEdit} disabled={saving}>
                   {saving ? '保存中…' : '保存修改'}
                 </button>
-                <button className="btn-ghost sm" onClick={() => setEditing(null)} disabled={saving}>
+                <button
+                  className="btn-ghost sm"
+                  onClick={() => {
+                    setEditing(null);
+                    clearUnsaved();
+                  }}
+                  disabled={saving}
+                >
                   取消
                 </button>
               </div>

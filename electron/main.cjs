@@ -194,8 +194,23 @@ const IS_STANDARD = app.isPackaged
 const WINDOW_TITLE = IS_STANDARD ? `${PRODUCT_TITLE}（标准版）` : PRODUCT_TITLE;
 
 let mainWindow = null;
+/** 关闭守卫：是否已确认可以关闭（避免拦截自身触发的 close） */
+let allowClose = false;
+/** 等待渲染进程回执关闭确认的兜底计时器 */
+let closeReplyTimer = null;
+/** 渲染进程无响应时直接关闭窗口的超时时间（毫秒） */
+const CLOSE_REPLY_TIMEOUT = 3000;
+
+function clearCloseReplyTimer() {
+  if (closeReplyTimer) {
+    clearTimeout(closeReplyTimer);
+    closeReplyTimer = null;
+  }
+}
 
 function createWindow() {
+  allowClose = false;
+  clearCloseReplyTimer();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -227,7 +242,31 @@ function createWindow() {
     if (!allowed) event.preventDefault();
   });
 
+  // 关闭守卫：先询问渲染进程是否存在未保存的修改，由渲染进程回执后再决定是否关闭。
+  // 若渲染进程长时间无响应（如页面卡死），超时后直接关闭，避免窗口一直关不掉。
+  mainWindow.on('close', (event) => {
+    if (allowClose) return;
+    event.preventDefault();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send('app:closeRequest');
+    } catch (err) {
+      console.warn('发送关闭确认请求失败：', (err && err.message) || err);
+      allowClose = true;
+      mainWindow.close();
+      return;
+    }
+    clearCloseReplyTimer();
+    closeReplyTimer = setTimeout(() => {
+      closeReplyTimer = null;
+      allowClose = true;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    }, CLOSE_REPLY_TIMEOUT);
+  });
+
   mainWindow.on('closed', () => {
+    clearCloseReplyTimer();
+    allowClose = false;
     mainWindow = null;
   });
 
@@ -2796,6 +2835,31 @@ ipcMain.handle('app:info', () => ({
   version: app.getVersion(),
   dataDir: store.dataPath(),
 }));
+
+/**
+ * 渲染进程回执关闭确认：
+ *   pending —— 已收到关闭请求，暂停超时兜底（用户在弹层中做决定）
+ *   save / discard —— 允许关闭
+ *   cancel —— 取消本次关闭，窗口保持打开
+ */
+ipcMain.handle('app:closeReply', (_e, action) => {
+  if (action === 'pending') {
+    clearCloseReplyTimer();
+    return { ok: true };
+  }
+  if (action === 'cancel') {
+    clearCloseReplyTimer();
+    allowClose = false;
+    return { ok: true };
+  }
+  if (action === 'save' || action === 'discard') {
+    clearCloseReplyTimer();
+    allowClose = true;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    return { ok: true };
+  }
+  return { ok: false, message: '未知的关闭操作' };
+});
 
 // —— 本地数据备份与恢复（设置页） ——
 ipcMain.handle('store:backups', () => ({

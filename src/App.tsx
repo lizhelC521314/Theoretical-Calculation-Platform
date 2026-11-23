@@ -8,6 +8,7 @@ import { IS_STANDARD } from './edition';
 import { setActiveWovenTubeCalib } from './domains/acoustics/wovenTubeSilencer';
 import { setActiveHelmholtzCalib } from './domains/acoustics/helmholtzMuffler';
 import { paramsToHelmholtzCalib } from './ai/calibration/adapters/helmholtz';
+import { clearUnsaved, isUnsaved, runSaveHandler } from './unsaved';
 // 登录页保持同步加载（首屏必须立即可用）；其余页面统一懒加载，见 pages/lazyPages.tsx
 import { LoginPage } from './pages/LoginPage';
 import {
@@ -233,6 +234,10 @@ export function App() {
   const [approvalMsg, setApprovalMsg] = useState('');
   // 导出方等待审批时的全屏提示（避免点了导出却像没反应）
   const [approvalWaiting, setApprovalWaiting] = useState<string | null>(null);
+  // 退出登录 / 关闭窗口前的未保存确认：logout=退出登录，close=关闭窗口
+  const [exitPrompt, setExitPrompt] = useState<'logout' | 'close' | null>(null);
+  const [exitBusy, setExitBusy] = useState(false);
+  const [exitMsg, setExitMsg] = useState('');
 
   // 监听审批请求（仅标准版 + 审批人账号生效）
   useEffect(() => {
@@ -408,6 +413,75 @@ export function App() {
     window.document.title = `${BRAND.productName} - ${BRAND.companyShort}`;
   }, [user]);
 
+  // 关闭窗口守卫：主进程拦截 close 事件后通知渲染进程，复用同一套未保存确认流程
+  useEffect(() => {
+    const off = api.app.onCloseRequest(() => {
+      // 先回执 pending，暂停主进程的超时兜底，避免用户停留在确认弹层时窗口被强制关闭
+      api.app.replyClose('pending');
+      if (!isUnsaved()) {
+        api.app.replyClose('discard');
+        return;
+      }
+      setExitMsg('');
+      setExitPrompt('close');
+    });
+    return off;
+  }, []);
+
+  const closeExitPrompt = () => {
+    setExitPrompt(null);
+    setExitBusy(false);
+    setExitMsg('');
+  };
+
+  /** 顶部栏「退出登录」：不存在未保存修改时直接回到登录页 */
+  const requestLogout = () => {
+    if (exitBusy) return;
+    if (!isUnsaved()) {
+      clearUnsaved();
+      setUser(null);
+      return;
+    }
+    setExitMsg('');
+    setExitPrompt('logout');
+  };
+
+  /** 「保存并退出」：先执行当前编辑页注册的保存动作，失败则留在弹层 */
+  const handleSaveExit = async () => {
+    if (exitBusy) return;
+    const mode = exitPrompt;
+    setExitBusy(true);
+    setExitMsg('');
+    const ok = await runSaveHandler();
+    setExitBusy(false);
+    if (!ok) {
+      setExitMsg('保存失败，请检查编辑内容后重试');
+      return;
+    }
+    clearUnsaved();
+    closeExitPrompt();
+    if (mode === 'logout') setUser(null);
+    else if (mode === 'close') void api.app.replyClose('save');
+  };
+
+  /** 「放弃修改」：丢弃未保存内容后继续退出 */
+  const handleDiscardExit = () => {
+    if (exitBusy) return;
+    const mode = exitPrompt;
+    clearUnsaved();
+    closeExitPrompt();
+    if (mode === 'logout') setUser(null);
+    else if (mode === 'close') void api.app.replyClose('discard');
+  };
+
+  /** 「取消」：关闭退出登录弹层；关闭窗口场景还需回执主进程保持窗口打开 */
+  const handleCancelExit = () => {
+    if (exitBusy) return;
+    const mode = exitPrompt;
+    closeExitPrompt();
+    if (mode === 'close') void api.app.replyClose('cancel');
+  };
+
   if (!user) {
     return <LoginPage onLogin={setUser} />;
   }
@@ -533,8 +607,8 @@ export function App() {
             </select>
             <span className="tu-name">{user.displayName || user.username}</span>
             <span className="tu-role">{user.role === 'admin' ? '管理员' : '工程师'}</span>
-            <button className="btn-link" onClick={() => setUser(null)}>
-              退出
+            <button className="btn-link" onClick={requestLogout}>
+              退出登录
             </button>
           </div>
         </header>
@@ -696,6 +770,27 @@ export function App() {
             <p className="approval-timestamp">
               申请时间：{new Date(approvalRequest.createdAt).toLocaleString()}
             </p>
+          </div>
+        </div>
+      )}
+
+      {exitPrompt && (
+        <div className="modal-overlay">
+          <div className="modal approval-modal exit-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>未保存的修改</h3>
+            <p className="approval-hint">当前项目存在未保存的修改，是否保存后退出？</p>
+            {exitMsg && <div className="license-msg">{exitMsg}</div>}
+            <div className="exit-actions">
+              <button className="btn-primary sm" onClick={handleSaveExit} disabled={exitBusy}>
+                {exitBusy ? '保存中…' : '保存并退出'}
+              </button>
+              <button className="btn-ghost sm" onClick={handleDiscardExit} disabled={exitBusy}>
+                放弃修改
+              </button>
+              <button className="btn-ghost sm" onClick={handleCancelExit} disabled={exitBusy}>
+                取消
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -116,6 +116,13 @@ const bridge = {
   app: {
     info: () => ipcRenderer.invoke('app:info'),
     openPath: (filePath) => ipcRenderer.invoke('app:openPath', filePath),
+    /** 主进程请求关闭窗口（渲染进程判断是否存在未保存修改后回执） */
+    onCloseRequest: (cb) => {
+      ipcRenderer.on('app:closeRequest', () => cb());
+      return () => ipcRenderer.removeAllListeners('app:closeRequest');
+    },
+    /** 回传关闭确认结果：pending=已收到请求，save/discard=允许关闭，cancel=取消关闭 */
+    replyClose: (action) => ipcRenderer.invoke('app:closeReply', action),
   },
   lab: {
     get: () => ipcRenderer.invoke('lab:get'),

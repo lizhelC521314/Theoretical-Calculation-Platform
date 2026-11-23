@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type CtrUser } from '../api';
+import { clearUnsaved, markUnsaved, registerSaveHandler } from '../unsaved';
 import { IS_STANDARD } from '../edition';
 import { FmeaImageCell, FmeaImageInput } from '../components/FmeaImageInput';
 import { usePaneResize } from '../components/usePaneResize';
@@ -775,6 +776,7 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
       if (selectedPath === file.fullPath) {
         setSelectedPath(null);
         setEditDraft(null);
+        clearUnsaved();
       }
       setCache((prev) => {
         const next = { ...prev };
@@ -796,12 +798,13 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
     setEditIssues([]);
   };
 
-  const saveEdit = async () => {
-    if (!editDraft || !record || !selected) return;
+  const saveEdit = async (): Promise<boolean> => {
+    if (!editDraft) return true;
+    if (!record || !selected) return false;
     const v = validateFmeaDraft(editDraft);
     if (v.errors.length) {
       setEditIssues(v.errors.map((i) => i.message));
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -813,17 +816,35 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
       });
       if (!res.ok) {
         setError(`保存失败：${res.message || '未知错误'}`);
-        return;
+        return false;
       }
       patchCache(selected.file.fullPath, next);
       setEditDraft(null);
       setEditIssues([]);
+      clearUnsaved();
       showToast(`已保存修改（第 ${next.revision} 版）`);
       await refresh();
+      return true;
     } finally {
       setSaving(false);
     }
   };
+
+  // 编辑期间把保存动作注册给退出守卫；字段变化时刷新闭包，保证保存的是最新草稿
+  useEffect(() => {
+    if (!editDraft) return;
+    registerSaveHandler(saveEdit);
+    return () => registerSaveHandler(null);
+  }, [editDraft]);
+
+  // 离开页面时注销保存回调并清除未保存标记，避免退出确认误判
+  useEffect(
+    () => () => {
+      registerSaveHandler(null);
+      clearUnsaved();
+    },
+    [],
+  );
 
   const resetFilters = () => {
     setKeyword('');
@@ -1166,6 +1187,7 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                                               setSelectedPath(file.fullPath);
                                               setEditDraft(null);
                                               setEditIssues([]);
+                                              clearUnsaved();
                                             }}
                                             title={`${rec.failureMode}  —  点击查看详情`}
                                           >
@@ -1864,6 +1886,7 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                               setSelectedPath(target.file.fullPath);
                               setEditDraft(null);
                               setEditIssues([]);
+                              clearUnsaved();
                             }}
                           >
                             <div className="fmea-sim-head">
@@ -2025,6 +2048,7 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                           <select
                             value={isCustom ? (opts ? opts[opts.length - 1] : '') : val}
                             onChange={(e) => {
+                              markUnsaved();
                               const sel = e.target.value;
                               setEditDraft((prev) => {
                                 if (!prev) return prev;
@@ -2047,9 +2071,12 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                               className="mat-custom-input"
                               placeholder="自定义系统名称，如 燃油系统 / 进气歧管系统"
                               value={isCustom ? val : ''}
-                              onChange={(e) =>
-                                setEditDraft((prev) => (prev ? { ...prev, [f.key]: e.target.value } : prev))
-                              }
+                              onChange={(e) => {
+                                markUnsaved();
+                                setEditDraft((prev) =>
+                                  prev ? { ...prev, [f.key]: e.target.value } : prev,
+                                );
+                              }}
                             />
                           )}
                         </>
@@ -2057,16 +2084,22 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                         <textarea
                           rows={3}
                           value={val}
-                          onChange={(e) =>
-                            setEditDraft((prev) => (prev ? { ...prev, [f.key]: e.target.value } : prev))
-                          }
+                          onChange={(e) => {
+                            markUnsaved();
+                            setEditDraft((prev) =>
+                              prev ? { ...prev, [f.key]: e.target.value } : prev,
+                            );
+                          }}
                         />
                       ) : (
                         <input
                           value={val}
-                          onChange={(e) =>
-                            setEditDraft((prev) => (prev ? { ...prev, [f.key]: e.target.value } : prev))
-                          }
+                          onChange={(e) => {
+                            markUnsaved();
+                            setEditDraft((prev) =>
+                              prev ? { ...prev, [f.key]: e.target.value } : prev,
+                            );
+                          }}
                         />
                       )}
                     </label>
@@ -2077,9 +2110,10 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                     <FmeaImageInput
                       label={f.label}
                       value={String(editDraft![f.key] ?? '')}
-                      onChange={(v) =>
-                        setEditDraft((prev) => (prev ? { ...prev, [f.key]: v } : prev))
-                      }
+                      onChange={(v) => {
+                        markUnsaved();
+                        setEditDraft((prev) => (prev ? { ...prev, [f.key]: v } : prev));
+                      }}
                       placeholder="导入或 Ctrl+V 粘贴"
                     />
                   </div>
@@ -2101,6 +2135,7 @@ export function FmeaSearchPage({ user, onOpenImport }: Props) {
                   onClick={() => {
                     setEditDraft(null);
                     setEditIssues([]);
+                    clearUnsaved();
                   }}
                   disabled={saving}
                 >

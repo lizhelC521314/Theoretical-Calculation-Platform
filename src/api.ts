@@ -334,6 +334,10 @@ interface CtrApi {
     info(): Promise<{ version: string; dataDir: string }>;
     /** 桌面版：用系统默认程序打开文件（支持 UNC 路径） */
     openPath(filePath: string): Promise<{ ok: boolean; message?: string }>;
+    /** 桌面版：主进程请求关闭窗口（存在未保存修改时由渲染进程弹层确认） */
+    onCloseRequest(cb: () => void): () => void;
+    /** 桌面版：回传关闭确认结果：pending=已收到请求，save/discard=允许关闭，cancel=取消关闭 */
+    replyClose(action: 'pending' | 'save' | 'discard' | 'cancel'): Promise<{ ok: boolean; message?: string }>;
   };
   lab: {
     /** 读取实验库（LabStore）快照；null 表示尚无数据 */
@@ -524,6 +528,8 @@ const fallback: CtrApi = {
   app: {
     info: async () => ({ version: '0.1.0-browser', dataDir: '(浏览器调试)' }),
     openPath: async () => ({ ok: false, message: '浏览器调试模式无法调用本地程序打开文件' }),
+    onCloseRequest: () => () => {},
+    replyClose: async () => ({ ok: true }),
   },
   lab: {
     get: async () => mem.lab,
