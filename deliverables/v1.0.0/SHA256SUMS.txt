@@ -1,0 +1,10 @@
+版本 1.0.0  构建日期 2026-11-26
+
+3ec0040930c543474d7b7fef6a5b8cd12119d31d01e930e76f09f859ff96002f  汽车零部件数字设计平台_Setup_1.0.0.exe  (2 parts, 123257907 bytes)
+93f1db383c05e296082b0382e1fbdc6e81ea0410ab8a8cfd79299d4ab9b18a2c  汽车零部件数字设计平台_标准版_Setup_1.0.0.exe  (2 parts, 123256483 bytes)
+
+各分卷 SHA256：
+29819459825e4ae36474151d7ff9f58721bb64b95880312784d3ebfbc4d50a90  科研版/汽车零部件数字设计平台_Setup_1.0.0.exe.part01
+6aabe695ab7ead71c2f1364c142b8f04ae73744918b32d553e60fb5668d6eaf3  科研版/汽车零部件数字设计平台_Setup_1.0.0.exe.part02
+28ce70484a71f1500866135ff269a23fe791631fb2cf09803c06858a6a5e9844  标准版/汽车零部件数字设计平台_标准版_Setup_1.0.0.exe.part01
+96b9050692b1f17abbe4f32d810104dabec2e1e94ec97ba718535c3b16b5142d  标准版/汽车零部件数字设计平台_标准版_Setup_1.0.0.exe.part02
