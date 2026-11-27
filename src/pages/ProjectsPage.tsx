@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, composeProjectName, type CtrUser, type HistoryEntry, type Project } from '../api';
 import { archiveSummaryExcel, exportReport, type ReportFormat } from '../report/exportReport';
+import { clearUnsaved, markUnsaved, registerSaveHandler } from '../unsaved';
 
 interface Props {
   user: CtrUser;
@@ -39,12 +40,12 @@ export function ProjectsPage({ user, projects, currentProject, onSelectProject, 
     window.setTimeout(() => setToast(''), 2400);
   };
 
-  const create = async () => {
+  const create = async (): Promise<boolean> => {
     setError('');
     const res = await api.project.create({ userId: user.id, customer, code, version, product, description });
     if (!res.ok || !res.project) {
       setError(res.message ?? '创建失败');
-      return;
+      return false;
     }
     setCustomer('');
     setCode('');
@@ -54,7 +55,33 @@ export function ProjectsPage({ user, projects, currentProject, onSelectProject, 
     onProjectsChange();
     onSelectProject(res.project);
     showToast(`项目「${res.project.name}」已创建并设为当前项目`);
+    return true;
   };
+
+  // 新建表单存在未创建内容时登记为「未保存」，退出登录/关闭窗口前提示确认
+  const formDirty =
+    customer.trim() !== '' ||
+    code.trim() !== '' ||
+    product.trim() !== '' ||
+    description.trim() !== '' ||
+    version !== 'V1.0';
+
+  useEffect(() => {
+    if (formDirty) markUnsaved();
+    else clearUnsaved();
+  }, [formDirty]);
+
+  // 退出确认时「保存并退出」调用最新的创建逻辑；创建失败则留在确认弹层
+  const createRef = useRef(create);
+  createRef.current = create;
+
+  useEffect(() => {
+    registerSaveHandler(() => createRef.current());
+    return () => {
+      registerSaveHandler(null);
+      clearUnsaved();
+    };
+  }, []);
 
   const remove = async (p: Project) => {
     if (!window.confirm(`确定删除项目「${p.name}」？其下 ${countOf.get(p.id) ?? 0} 条计算记录将转为未绑定状态。`)) return;

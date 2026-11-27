@@ -25,6 +25,7 @@ import { api, type CtrUser, type HistoryEntry, type Project } from '../api';
 import { attachCalcRef, buildCalcParams, buildCalcRef, modelOptions, type ModelOption } from '../product/calcRef';
 import { MODEL_STATUS_LABEL } from '../product/types';
 import { IS_STANDARD } from '../edition';
+import { clearUnsaved, isUnsaved, markUnsaved, registerSaveHandler } from '../unsaved';
 
 interface Props {
   formula: FormulaSpec;
@@ -83,6 +84,12 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
   const [modelOpts, setModelOpts] = useState<ModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
   const [savingModel, setSavingModel] = useState(false);
+  /** 最近一次保存（保存到记录 / 存入型号）时的参数快照，用于判断是否存在未保存的修改 */
+  const savedSnapshotRef = useRef('');
+  /** 返回公式库前的未保存确认 */
+  const [backPrompt, setBackPrompt] = useState(false);
+  const [backBusy, setBackBusy] = useState(false);
+  const [backMsg, setBackMsg] = useState('');
 
   // 仅当公式声明了材料绑定时才读取材料库（网络共享目录，避免无谓等待）
   const hasBind = useMemo(() => formula.inputs.some((p) => p.bind), [formula]);
@@ -246,7 +253,17 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
     setValues(next.values);
     setUnits(next.units);
     setToast('');
+    // 切换公式时重置基线：默认参数不算未保存
+    savedSnapshotRef.current = JSON.stringify({ values: next.values, units: next.units, bindings: {} });
+    clearUnsaved();
   }, [formula]);
+
+  // 参数、单位或材料绑定与上次保存不一致时，登记为「未保存」
+  const calcSnapshot = JSON.stringify({ values, units, bindings });
+  useEffect(() => {
+    if (calcSnapshot !== savedSnapshotRef.current) markUnsaved();
+    else clearUnsaved();
+  }, [calcSnapshot]);
 
   // 温度单位切换时同步换算该输入的值（℃ ↔ K 为平移关系，不能按倍率换算）
   const handleUnitsChange = useCallback(
@@ -349,14 +366,63 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
     return rows;
   }, [bindings, formula, materials, values, units]);
 
-  const saveHistory = async () => {
+  const saveHistory = async (): Promise<boolean> => {
     const current = computeCurrent();
     if (!current.ok || !current.inputsSI || !current.outputsSI) {
       showToast('输入参数不完整，请检查后重试');
-      return;
+      return false;
     }
     await api.history.save(historyPayload(current));
+    savedSnapshotRef.current = JSON.stringify({ values, units, bindings });
+    clearUnsaved();
     showToast(project ? `已保存到项目「${project.name}」` : '已保存到计算记录（临时计算）');
+    return true;
+  };
+
+  // 退出登录 / 关闭窗口时，由「保存并退出」把当前计算保存为计算记录
+  const saveHistoryRef = useRef(saveHistory);
+  saveHistoryRef.current = saveHistory;
+
+  useEffect(() => {
+    registerSaveHandler(() => saveHistoryRef.current());
+    return () => {
+      registerSaveHandler(null);
+      clearUnsaved();
+    };
+  }, []);
+
+  /** 返回公式库：存在未保存的计算时先确认，避免误丢参数 */
+  const requestBack = () => {
+    if (backBusy) return;
+    if (!isUnsaved()) {
+      clearUnsaved();
+      onBack();
+      return;
+    }
+    setBackMsg('');
+    setBackPrompt(true);
+  };
+
+  const saveAndBack = async () => {
+    if (backBusy) return;
+    setBackBusy(true);
+    setBackMsg('');
+    const ok = await saveHistory();
+    setBackBusy(false);
+    if (!ok) {
+      setBackMsg('保存失败，请检查输入参数后重试');
+      return;
+    }
+    clearUnsaved();
+    setBackPrompt(false);
+    onBack();
+  };
+
+  const discardAndBack = () => {
+    if (backBusy) return;
+    clearUnsaved();
+    setBackPrompt(false);
+    onBack();
   };
 
   /** 计算记录的公共载荷：保存记录与存入型号共用，保证两者内容一致 */
@@ -424,6 +490,8 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
       }
       if (demote) setModelOpts((prev) => prev.map((m) => (m.id === target.id ? { ...m, status: 'draft' } : m)));
       setSavePanel(false);
+      savedSnapshotRef.current = JSON.stringify({ values, units, bindings });
+      clearUnsaved();
       const head = params.length
         ? `已存入 ${target.id}，新增 ${params.length} 个关键参数`
         : `已存入 ${target.id}（参数已存在，仅追加计算记录）`;
@@ -572,7 +640,7 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
   return (
     <div className="calc-page">
       <div className="calc-toolbar">
-        <button className="btn-back" onClick={onBack}>
+        <button className="btn-back" onClick={requestBack}>
           ← 返回公式库
         </button>
         <div className="calc-title">
@@ -709,6 +777,27 @@ export function CalculatorPage({ formula, user, project, onBack, onOpenFormula }
           />
         </div>
       </div>
+
+      {backPrompt && (
+        <div className="modal-overlay">
+          <div className="modal approval-modal exit-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>未保存的修改</h3>
+            <p className="approval-hint">当前计算尚未保存，返回公式库前是否保存为计算记录？</p>
+            {backMsg && <div className="license-msg">{backMsg}</div>}
+            <div className="exit-actions">
+              <button className="btn-primary sm" onClick={saveAndBack} disabled={backBusy}>
+                {backBusy ? '保存中…' : '保存并返回'}
+              </button>
+              <button className="btn-ghost sm" onClick={discardAndBack} disabled={backBusy}>
+                放弃修改
+              </button>
+              <button className="btn-ghost sm" onClick={() => !backBusy && setBackPrompt(false)} disabled={backBusy}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>
